@@ -3411,6 +3411,11 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "portable-pty",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "url",
  "vt100",
  "winresource",
 ]

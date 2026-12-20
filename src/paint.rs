@@ -100,6 +100,7 @@ pub fn draw(
     screen: &Screen,
     bounds: Bounds<Pixels>,
     selection: Option<(Position, Position)>,
+    hovered: Option<&crate::links::Link>,
     focused: bool,
     window: &mut Window,
     cx: &mut App,
@@ -113,7 +114,10 @@ pub fn draw(
             let selected = selection.is_some_and(|(start, end)| {
                 start <= (row, col + u16::from(cell.is_wide())) && (row, col) <= end
             });
-            Style::new(cell, selected)
+            let mut style = Style::new(cell, selected);
+            style.underline |=
+                hovered.is_some_and(|link| link.start <= (row, col) && (row, col) <= link.end);
+            style
         };
         let mut col = 0;
         while col < cols {

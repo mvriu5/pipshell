@@ -37,22 +37,38 @@ fn size(rows: u16, cols: u16) -> PtySize {
 }
 
 impl Session {
-    pub fn start(program: &str, rows: u16, cols: u16) -> Result<(Self, Receiver<Event>)> {
+    pub fn start(
+        cwd: Option<&Path>,
+        location: &Path,
+        rows: u16,
+        cols: u16,
+    ) -> Result<(Self, Receiver<Event>)> {
         let pair = native_pty_system().openpty(size(rows, cols))?;
         let mut reader = pair.master.try_clone_reader()?;
         let mut writer = pair.master.take_writer()?;
-        let mut command = CommandBuilder::new(program);
+        let mut command = CommandBuilder::new("powershell.exe");
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
-        if let Some(name) = Path::new(program).file_stem().and_then(|s| s.to_str())
-            && (name.eq_ignore_ascii_case("powershell") || name.eq_ignore_ascii_case("pwsh"))
-        {
-            command.arg("-NoLogo");
+
+        if let Some(dir) = cwd.filter(|d| d.is_absolute() && d.is_dir()) {
+            command.cwd(dir);
+            command.env("PIPSHELL_START", dir);
         }
+        command.env("PIPSHELL_LOCATION", location);
+        command.arg("-NoLogo");
+        command.arg("-NoExit");
+        command.arg("-Command");
+        #[cfg(test)]
+        command.arg(concat!(
+            "Set-PSReadLineOption -HistorySaveStyle SaveNothing -ErrorAction SilentlyContinue; ",
+            include_str!("prompt.ps1")
+        ));
+        #[cfg(not(test))]
+        command.arg(include_str!("prompt.ps1"));
         let mut child = pair
             .slave
             .spawn_command(command)
-            .with_context(|| format!("Starting {program}"))?;
+            .context("Starting PowerShell")?;
         drop(pair.slave);
         let killer = Arc::new(Mutex::new(Some(child.clone_killer())));
         let (input, commands) = async_channel::unbounded();
@@ -146,11 +162,8 @@ mod tests {
 
     #[test]
     fn streams_shell_output_before_exit() -> Result<()> {
-        #[cfg(windows)]
-        let (shell, script) = ("cmd.exe", "echo PIPSHELL_^OK\rexit 0\r");
-        #[cfg(unix)]
-        let (shell, script) = ("/bin/sh", "printf 'PIPSHELL_%s\\n' OK\nexit 0\n");
-        let (mut tab, events) = crate::terminal::Tab::new(1, ("test", shell), (24, 80));
+        let script = "Write-Output ('PIPSHELL_' + 'OK')\rexit 0\r";
+        let (mut tab, events) = crate::terminal::Tab::new(1, Default::default(), (24, 80));
         let events = events.expect("shell launch");
         tab.resize((30, 100));
         tab.send(script.as_bytes().to_vec());

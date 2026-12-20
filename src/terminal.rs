@@ -1,4 +1,5 @@
 use crate::pty::{Event, Session};
+use crate::workspace::SavedTab;
 use vt100::{Callbacks, Parser, Screen};
 
 #[derive(Default)]
@@ -28,9 +29,10 @@ impl Callbacks for Replies {
 
 pub struct Tab {
     pub id: usize,
-    pub name: &'static str,
+    pub name: String,
+    location: Option<tempfile::TempPath>,
+    initial: Option<std::path::PathBuf>,
     pub status: Option<String>,
-    pub unread: bool,
     parser: Parser<Replies>,
     session: Option<Session>,
 }
@@ -38,18 +40,29 @@ pub struct Tab {
 impl Tab {
     pub fn new(
         id: usize,
-        (name, program): (&'static str, &str),
+        saved: SavedTab,
         (rows, cols): (u16, u16),
     ) -> (Self, Option<async_channel::Receiver<Event>>) {
         let mut tab = Self {
             id,
-            name,
+            name: if saved.name.is_empty() {
+                format!("PowerShell {id}")
+            } else {
+                saved.name
+            },
+            initial: saved.cwd,
+            location: None,
             status: None,
-            unread: false,
             parser: Parser::new_with_callbacks(rows, cols, 5000, Replies::default()),
             session: None,
         };
-        match Session::start(program, rows, cols) {
+        let launch = (|| -> anyhow::Result<_> {
+            let file = tempfile::NamedTempFile::new()?.into_temp_path();
+            let result = Session::start(tab.initial.as_deref(), &file, rows, cols)?;
+            tab.location = Some(file);
+            Ok(result)
+        })();
+        match launch {
             Ok((session, rx)) => {
                 tab.session = Some(session);
                 (tab, Some(rx))
@@ -60,6 +73,19 @@ impl Tab {
                 tab.status = Some("Start fehlgeschlagen".into());
                 (tab, None)
             }
+        }
+    }
+    pub fn snapshot(&self) -> SavedTab {
+        let cwd = self
+            .location
+            .as_ref()
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| self.initial.clone());
+        SavedTab {
+            name: self.name.clone(),
+            cwd,
         }
     }
     pub fn screen(&self) -> &Screen {
@@ -115,29 +141,78 @@ impl Tab {
 mod tests {
     use super::*;
 
+    #[test]
+    fn restore_last_directory_without_output() {
+        fn wait_for(tab: &mut Tab, rx: &async_channel::Receiver<Event>, prompt: &str) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+            while std::time::Instant::now() < deadline {
+                if let Ok(event) = rx.try_recv() {
+                    tab.receive(event)
+                }
+                if tab.screen().contents().trim_end().ends_with(prompt) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("Expected {prompt:?}, got {:?}", tab.screen().contents());
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Work Space").join("Projects");
+        std::fs::create_dir_all(&folder).unwrap();
+        let prompt = format!(
+            r"{}\…\Work Space\Projects>",
+            folder
+                .components()
+                .next()
+                .unwrap()
+                .as_os_str()
+                .to_string_lossy()
+        );
+        let (mut tab, rx) = Tab::new(
+            1,
+            SavedTab {
+                name: "Build".into(),
+                cwd: Some(dir.path().into()),
+            },
+            (24, 120),
+        );
+        let rx = rx.unwrap();
+        tab.send(
+            b"Write-Output 'OLD_LOG'; Set-Location -LiteralPath 'Work Space\\Projects'\r".to_vec(),
+        );
+        wait_for(&mut tab, &rx, &prompt);
+        let saved = tab.snapshot();
+        assert_eq!(saved.cwd.as_ref(), Some(&folder));
+        drop(tab);
+        let (mut fresh, rx) = Tab::new(2, saved, (24, 120));
+        wait_for(&mut fresh, &rx.unwrap(), &prompt);
+        assert_eq!(fresh.name, "Build");
+        assert_eq!(fresh.screen().contents().trim(), prompt);
+    }
+
     #[cfg(windows)]
     #[test]
     fn concurrent_shells_keep_separate_live_output() {
         use std::time::{Duration, Instant};
-        let (mut ps, ps_rx) = Tab::new(1, crate::PS, (24, 100));
-        let (mut cmd, cmd_rx) = Tab::new(2, crate::CMD, (24, 100));
+        let (mut ps, ps_rx) = Tab::new(1, Default::default(), (24, 100));
+        let (mut second, second_rx) = Tab::new(2, Default::default(), (24, 100));
         let ps_rx = ps_rx.expect("PowerShell");
-        let cmd_rx = cmd_rx.expect("CMD");
+        let second_rx = second_rx.expect("PowerShell");
         ps.send(b"Write-Output ('PS_' + 'READY')\r".to_vec());
-        cmd.send(b"echo CMD_^READY\r".to_vec());
+        second.send(b"Write-Output ('SECOND_' + 'READY')\r".to_vec());
         let until = Instant::now() + Duration::from_secs(20);
         while Instant::now() < until {
             while let Ok(event) = ps_rx.try_recv() {
                 ps.receive(event);
             }
-            while let Ok(event) = cmd_rx.try_recv() {
-                cmd.receive(event);
+            while let Ok(event) = second_rx.try_recv() {
+                second.receive(event);
             }
             let a = ps.screen().contents();
-            let b = cmd.screen().contents();
-            if a.contains("PS_READY") && b.contains("CMD_READY") {
-                assert!(!a.contains("CMD_READY") && !b.contains("PS_READY"));
-                assert!(ps.status.is_none() && cmd.status.is_none());
+            let b = second.screen().contents();
+            if a.contains("PS_READY") && b.contains("SECOND_READY") {
+                assert!(!a.contains("SECOND_READY") && !b.contains("PS_READY"));
+                assert!(ps.status.is_none() && second.status.is_none());
                 return;
             }
             std::thread::sleep(Duration::from_millis(15));
@@ -145,7 +220,7 @@ mod tests {
         panic!(
             "PowerShell: {:?}, CMD: {:?}",
             ps.screen().contents(),
-            cmd.screen().contents()
+            second.screen().contents()
         );
     }
 
