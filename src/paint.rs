@@ -97,7 +97,7 @@ impl Style {
 type Position = (u16, u16);
 
 pub fn draw(
-    screen: &Screen,
+    (screen, suggestion): (&Screen, Option<String>),
     bounds: Bounds<Pixels>,
     selection: Option<(Position, Position)>,
     hovered: Option<&crate::links::Link>,
@@ -174,6 +174,19 @@ pub fn draw(
     }
     if focused && !screen.hide_cursor() && screen.scrollback() == 0 {
         let (row, col) = screen.cursor_position();
+        if let Some(rest) = suggestion {
+            let mut style = Style::new(screen.cell(row, col).unwrap(), false);
+            style.fg = 0x8892a4;
+            style.underline = false;
+            let line = window.text_system().shape_line(
+                rest.clone().into(),
+                px(FONT_SIZE),
+                &[style.run(rest.len())],
+                Some(width),
+            );
+            let origin = bounds.origin + point(width * f32::from(col), px(LINE * f32::from(row)));
+            let _ = line.paint(origin, px(LINE), TextAlign::Left, None, window, cx);
+        }
         let origin = bounds.origin
             + point(
                 width * f32::from(col.min(cols.saturating_sub(1))),

@@ -16,6 +16,8 @@ cargo run --locked
 
 ## Tabs and shortcuts
 
+At the PowerShell prompt, type the start of a command to see a gray suggestion. Press **Tab** to insert it without running it. With no suggestion, Tab keeps its usual behavior. PipShell matches single-line commands that fit on the current row. It prioritizes the active tab, then frequency and recency, using up to 500 commands. On startup it reads the default Windows PowerShell PSReadLine history. At a blank prompt only commands from the current tab are suggested. Start a command with a space to exclude it from these suggestions.
+
 | Action | Keyboard or mouse |
 | --- | --- |
 | Open PowerShell | Click **+** or press **Ctrl+T** |

@@ -17,6 +17,8 @@ function global:prompt {
     if ($path -match '^([^\\]+:\\|\\\\[^\\]+\\[^\\]+\\)(?:[^\\]+\\)+([^\\]+\\[^\\]+)$') {
         $path = $Matches[1] + [char]0x2026 + '\' + $Matches[2]
     }
-    $path + '> '
+    # Mark the prompt terminator so PipShell can distinguish it from program output.
+    $esc = [char]27
+    $path + $esc + '[38;2;220;227;238m>' + $esc + '[0m '
 }
 Clear-Host

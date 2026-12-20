@@ -28,6 +28,7 @@ impl Callbacks for Replies {
 }
 
 pub struct Tab {
+    pub accepted: Option<String>,
     pub id: usize,
     pub name: String,
     location: Option<tempfile::TempPath>,
@@ -44,6 +45,7 @@ impl Tab {
         (rows, cols): (u16, u16),
     ) -> (Self, Option<async_channel::Receiver<Event>>) {
         let mut tab = Self {
+            accepted: None,
             id,
             name: if saved.name.is_empty() {
                 format!("PowerShell {id}")
@@ -126,6 +128,7 @@ impl Tab {
         }
     }
     pub fn paste(&mut self, text: String) {
+        self.accepted = None;
         let mut text = text
             .replace("\r\n", "\r")
             .replace('\n', "\r")

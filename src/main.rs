@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 mod workspace;
 use workspace::{SavedTab, Workspace};
+mod history;
 mod input;
 mod links;
 mod paint;
@@ -184,6 +185,7 @@ impl Rename {
     }
 }
 struct Shell {
+    history: history::History,
     tabs: Vec<Tab>,
     active: usize,
     serial: usize,
@@ -445,7 +447,7 @@ impl Shell {
         }
         if let Some(bytes) = input::encode(key, tab.screen().application_cursor()) {
             self.selection = None;
-            tab.send(bytes);
+            self.history.handle(tab, bytes);
         }
     }
 }
@@ -692,7 +694,7 @@ impl Render for Shell {
                         view.update(cx, |app, cx| {
                             let tab = &app.tabs[app.active];
                             paint::draw(
-                                tab.screen(),
+                                (tab.screen(), app.history.suggest(tab)),
                                 bounds,
                                 app.selection,
                                 app.hovered_link.as_ref(),
@@ -744,6 +746,7 @@ fn main() {
                     focus.focus(w, cx);
                     let mut app = Shell {
                         tabs: vec![],
+                        history: history::History::load(),
                         active: 0,
                         serial: 0,
                         focus,
